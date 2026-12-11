@@ -131,9 +131,11 @@ test('step 26: the CIO decision is gated, the confidence is capped and the summa
   const out = await call(STEP(26));
   assert.equal(out.status, 200);
   assert.equal(out.body.decision, 'BUY');
-  assert.equal(out.body.confidence, 100);
+  assert.equal(out.body.confidence, 65, 'no prior-period figures: capped below the Discover floor of 70');
+  assert.equal(out.body.evidenceQuality, 'partial');
   assert.deepEqual(out.body.keyEvidence, ['s1']);
   assert.match(out.body.summary, /^Decision: BUY\. Main reason: Results and trend agree\./);
+  assert.match(out.body.summary, /Evidence check: partial/);
   assert.equal(out.body.agentKey, 'cio');
 });
 
