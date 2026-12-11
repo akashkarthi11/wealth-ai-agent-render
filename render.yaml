@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: wealth-ai-agent
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: NODE_VERSION
+        value: 20
+      - key: WEALTH_AGENT_KEY
+        sync: false
+      - key: AI_GATEWAY_API_KEY
+        sync: false
+      - key: WEALTH_DB_URL
+        sync: false
+      - key: WEALTH_BSS_URL
+        sync: false

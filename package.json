@@ -1,0 +1,17 @@
+{
+  "name": "ai-agent",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Wealth AI agent: runs Stock Advisor steps on request of the BSS. The same Postgres database as the BSS (only WEALTH_DB_URL), loaded only when a database action runs.",
+  "scripts": {
+    "start": "node server.js",
+    "test":"node --test test/*.test.js"
+  },
+  "dependencies": {
+    "pg": "8.13.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
