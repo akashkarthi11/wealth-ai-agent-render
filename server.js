@@ -1,6 +1,10 @@
 import http from 'node:http';
 
 import { createHandler } from './lib/handler.js';
+import { startTunnel } from './lib/tunnel.js';
+
+// Reaches the main database over SSH when WEALTH_TUNNEL_HOST is set; a tunnel that fails to start never stops the agent.
+await startTunnel().catch((e) => console.warn('Database tunnel not started: ' + (e && e.message ? e.message : 'error')));
 
 const handle = createHandler();
 const MAX_BODY = 8 * 1024 * 1024;

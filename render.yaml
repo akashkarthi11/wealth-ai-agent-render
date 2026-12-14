@@ -2,7 +2,7 @@ services:
   - type: web
     name: wealth-ai-agent
     runtime: node
-    plan: starter
+    plan: free
     buildCommand: npm install
     startCommand: npm start
     envVars:

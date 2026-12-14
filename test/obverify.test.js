@@ -20,8 +20,13 @@ test('the indicators are computed from the candles and match known values', () =
   assert.equal(out.rsi14.value, 100);
   assert.equal(out.range_position.value, 98);
   assert.ok(out.adx14.value > 25 && out.adx14.plus_di > out.adx14.minus_di);
+  assert.equal(out.linreg_trend.r_squared, 1);
+  assert.ok(out.linreg_trend.value > 0.7 && out.linreg_trend.value < 0.8);
+  assert.ok(out.trix15.value > 0);
+  assert.equal(out.cpr_width.value, 0);
+  assert.equal(out.ichimoku_cloud, undefined, 'too few candles for the cloud');
   const all = computeIndicators(bars, index);
-  for (const key of ['rsi14', 'ema_trend', 'macd_hist', 'adx14', 'bollinger_pct_b', 'volume_surge', 'updown_volume', 'stochastic_k', 'roc_20', 'range_position', 'atr_pct', 'rel_strength_60']) assert.ok(all[key], key);
+  for (const key of ['rsi14', 'ema_trend', 'macd_hist', 'adx14', 'bollinger_pct_b', 'volume_surge', 'updown_volume', 'stochastic_k', 'roc_20', 'range_position', 'atr_pct', 'rel_strength_60', 'ichimoku_cloud', 'trix15', 'cpr_width', 'linreg_trend']) assert.ok(all[key], key);
   assert.ok(all.volume_surge.value > 2, 'the last candle has 4x volume');
   assert.equal(all.ema_trend.value, 3);
   assert.equal(computeIndicators(bars).rel_strength_60, undefined, 'no index candles, no relative strength');
