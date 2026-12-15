@@ -182,6 +182,11 @@ test('the check reads the fundamentals too: the model sees them, and a weak busi
   const user = calls[0].messages[1].content;
   assert.match(user, /\nFUNDAMENTALS \(business weak; for this setup: against\):\n- Revenue, year on year: -10%, disagrees\./);
   assert.match(user, /\nEVENTS: Board meeting on 25 Nov 2026 \(in 5 days\)/);
+  assert.match(user, /\nPATTERNS (\(found by code; rating by quality and count\)|: not available)/);
+  assert.equal(typeof out.patterns.available, 'boolean');
+  assert.equal(out.patterns.available, true);
+  assert.ok(Array.isArray(out.patterns.patterns) && out.patterns.rating.stars >= 0 && out.patterns.rating.stars <= 5);
+  assert.match(calls[0].messages[0].content, /PATTERNS are chart patterns found by code/);
   assert.equal(out.fundamentals.available, true);
   assert.equal(out.fundamentals.business, 'weak');
   assert.equal(out.fundamentals.fit, 'against');
@@ -208,7 +213,7 @@ test('a strong business changes nothing, and a share without filed figures is sa
   const calls = [];
   const fetchImpl = async (url, init) => { calls.push(JSON.parse(init.body)); return reply(answer); };
   const plain = await verifyOrderBlock({ body: { ...BODY, bars: DATED }, fetchImpl, token: 't', env: {} });
-  assert.match(calls[0].messages[1].content, /\nFUNDAMENTALS: not available \(No filed results are stored for this share yet\.\)\nYOUR TASK NOW/);
+  assert.match(calls[0].messages[1].content, /\nFUNDAMENTALS: not available \(No filed results are stored for this share yet\.\)\nPATTERNS[^\n]*\n?[\s\S]*YOUR TASK NOW/);
   assert.deepEqual(plain.fundamentals, { available: false, reason: 'No filed results are stored for this share yet.', view: '' });
   const strong = filed([1150, 240, 180, 9], [1000, 200, 150, 7.5]);
   strong.history.periods[0].total_equity_cr = 4800;
