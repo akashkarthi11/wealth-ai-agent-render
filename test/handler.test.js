@@ -139,6 +139,28 @@ test('step 26: the CIO decision is gated, the confidence is capped and the summa
   assert.equal(out.body.agentKey, 'cio');
 });
 
+test('step 26 with the stored results history: the snapshot is verified, so the CIO\'s confidence is no longer capped at 65', async () => {
+  const prior = Array.from({ length: 26 }, (_, i) => ({ sequence_no: i, round_no: 1 + Math.floor(i / 2), speaker: i % 2 ? 'Bear Analyst' : 'Bull Analyst', agent_key: i % 2 ? 'bear' : 'bull', content: JSON.stringify({ message: 'Message ' + i }) }));
+  const pack = samplePack(26, prior);
+  pack.evidence.sources.push({ id: 'h1', source_type: 'financial_history', title: 'Filed results history', url: 'wealth:financial-history:SAMPLE', publisher: 'NSE', verification_status: 'verified', evidence: { latest_period_end: '2026-09-30', basis: 'Consolidated',
+    periods: [{ period_end: '2026-09-30', months: 3, revenue_cr: 1200, net_profit_cr: 150, eps: 10 }, { period_end: '2026-06-30', months: 3, revenue_cr: 1100, net_profit_cr: 140, eps: 9.3 }, { period_end: '2025-09-30', months: 3, revenue_cr: 1000, net_profit_cr: 120, eps: 8 }] } });
+  pack.evidence.evidence_refs.push({ type: 'financial_history', id: 'h1', status: 'verified' });
+  const good = { ...CIO, confidence: 82, main_reason: 'Revenue grew 20% year-on-year and net profit 25%.' };
+  const { call } = rig({ pack, model: [modelReply(good)] });
+  const out = await call(STEP(26));
+  assert.equal(out.status, 200);
+  assert.equal(out.body.decision, 'BUY');
+  assert.equal(out.body.evidenceQuality, 'verified');
+  assert.equal(out.body.confidence, 82);
+  assert.doesNotMatch(out.body.summary, /Evidence check/);
+
+  const invented = { ...CIO, confidence: 82, main_reason: 'Revenue grew 45% year-on-year.' };
+  const second = await rig({ pack, model: [modelReply(invented)] }).call(STEP(26));
+  assert.equal(second.body.evidenceQuality, 'unsupported_claims');
+  assert.equal(second.body.confidence, 50, 'a growth figure that was not computed is still caught');
+  assert.match(second.body.summary, /Evidence check: UNVERIFIED, growth figure 45% matches no computed comparison/);
+});
+
 test('step 26 without all twenty-six messages is refused', async () => {
   const { call, calls } = rig({ pack: samplePack(26, [{ sequence_no: 0, round_no: 1, speaker: 'Bull Analyst', agent_key: 'bull', content: 'x' }]) });
   const out = await call(STEP(26));
