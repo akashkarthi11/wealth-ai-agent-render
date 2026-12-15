@@ -162,3 +162,61 @@ test('the handler answers ob_verify only with the agent secret', async () => {
   assert.equal(yes.body.verdict, 'caution');
   assert.ok(yes.body.tested.text);
 });
+
+// Eight quarters, newest first: revenue, profit before tax, net profit, earnings per share.
+const QUARTER_ENDS = ['2026-09-30', '2026-06-30', '2026-03-31', '2025-12-31', '2025-09-30', '2025-06-30', '2025-03-31', '2024-12-31'];
+const filed = (now, before) => ({ history: { basis: 'Consolidated', periods: QUARTER_ENDS.map((end, i) => ({ period_end: end, months: 3, revenue_cr: (i < 4 ? now : before)[0], profit_before_tax_cr: (i < 4 ? now : before)[1],
+  net_profit_cr: (i < 4 ? now : before)[2], eps: (i < 4 ? now : before)[3], total_assets_cr: i ? null : 8000, total_equity_cr: i ? null : 1500 })) },
+  shareholding: { promoter_shares_pledged: true, last_quarters: [{ period_end: '2026-09-30', promoter_percent: 47 }, { period_end: '2026-03-31', promoter_percent: 50 }] },
+  board_meetings: [{ meeting_date: '2026-11-25', purpose: 'Financial Results' }] });
+const DATED = bars.map((b, i) => (i === bars.length - 1 ? { ...b, time: '2026-11-20' } : b));
+
+test('the check reads the fundamentals too: the model sees them, and a weak business holds a buy-side verdict down', async () => {
+  const calls = [];
+  const answer = { verdict: 'confirm', confidence: 85, rationale: 'The trend is up.', fundamental_view: 'Revenue fell 10% and profit before tax 50% in a year, so the business does not back this dip.', risks: ['stretched'], indicators: [{ name: 'rsi14', why: 'mid' }, { name: 'adx14', why: 'trend' }] };
+  const fetchImpl = async (url, init) => { calls.push(JSON.parse(init.body)); return reply(answer); };
+  const weak = { ...BODY, bars: DATED, fundamentals: filed([900, 100, 25, 1], [1000, 200, 150, 7.5]) };
+  const out = await verifyOrderBlock({ body: weak, fetchImpl, token: 't', env: {} });
+  assert.equal(calls.length, 1, 'still one call per share');
+  assert.match(calls[0].messages[0].content, /"fundamental_view"/);
+  const user = calls[0].messages[1].content;
+  assert.match(user, /\nFUNDAMENTALS \(business weak; for this setup: against\):\n- Revenue, year on year: -10%, disagrees\./);
+  assert.match(user, /\nEVENTS: Board meeting on 25 Nov 2026 \(in 5 days\)/);
+  assert.equal(out.fundamentals.available, true);
+  assert.equal(out.fundamentals.business, 'weak');
+  assert.equal(out.fundamentals.fit, 'against');
+  assert.equal(out.fundamentals.view, answer.fundamental_view);
+  assert.ok(out.fundamentals.facts.length >= 6);
+  assert.equal(out.fundamentalView, undefined);
+  assert.ok(out.confidence <= 55);
+  assert.equal(out.risks[0], 'Weak fundamentals argue against buying this dip (see Fundamentals).');
+  assert.match(out.risks[1], /^Board meeting on 25 Nov 2026/);
+  const technical = readVerify(JSON.stringify(answer), computeIndicators(DATED, index, ZONE), assess(computeIndicators(DATED, index, ZONE), 'bullish'));
+  const allowed = assess(computeIndicators(DATED, index, ZONE), 'bullish').allowed;
+  const careful = { confirm: 'caution', caution: 'reject', reject: 'reject' }[technical.verdict];
+  assert.equal(out.verdict, allowed.includes(careful) ? careful : technical.verdict, 'one step more careful than the technical verdict when the past test allows it');
+  assert.equal(technical.fundamentalView, answer.fundamental_view);
+
+  // A made-up figure in the model's sentences: the code's own sentence stands alone.
+  const invented = await verifyOrderBlock({ body: weak, fetchImpl: async () => reply({ ...answer, fundamental_view: 'Revenue grew 42% in a year.' }), token: 't', env: {} });
+  assert.equal(invented.fundamentals.view, '');
+  assert.match(invented.fundamentals.text, /^The business looks weak/);
+});
+
+test('a strong business changes nothing, and a share without filed figures is said to have none', async () => {
+  const answer = { verdict: 'caution', confidence: 62, rationale: 'Mixed.', fundamental_view: 'Not available.', risks: ['stretched'], indicators: [{ name: 'rsi14', why: 'mid' }, { name: 'adx14', why: 'trend' }] };
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push(JSON.parse(init.body)); return reply(answer); };
+  const plain = await verifyOrderBlock({ body: { ...BODY, bars: DATED }, fetchImpl, token: 't', env: {} });
+  assert.match(calls[0].messages[1].content, /\nFUNDAMENTALS: not available \(No filed results are stored for this share yet\.\)\nYOUR TASK NOW/);
+  assert.deepEqual(plain.fundamentals, { available: false, reason: 'No filed results are stored for this share yet.', view: '' });
+  const strong = filed([1150, 240, 180, 9], [1000, 200, 150, 7.5]);
+  strong.history.periods[0].total_equity_cr = 4800;
+  strong.shareholding = { promoter_shares_pledged: false, last_quarters: [{ period_end: '2026-09-30', promoter_percent: 55 }] };
+  strong.board_meetings = [];
+  const backed = await verifyOrderBlock({ body: { ...BODY, bars: DATED, facts: { ...BODY.facts, lastPrice: 720 }, fundamentals: strong }, fetchImpl, token: 't', env: {} });
+  assert.equal(backed.fundamentals.business, 'strong');
+  assert.equal(backed.fundamentals.fit, 'supports');
+  assert.equal(backed.fundamentals.facts.find((f) => f.name === 'price_to_earnings').value, 20, 'the price the BSS sent');
+  assert.deepEqual([backed.verdict, backed.confidence, backed.rationale, backed.risks], [plain.verdict, plain.confidence, plain.rationale, plain.risks]);
+});

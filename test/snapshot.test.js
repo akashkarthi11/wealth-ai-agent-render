@@ -246,3 +246,17 @@ test('a scenario, a forecast or a threshold is no claim about the filed figures'
   assert.deepEqual(unsupportedClaims('If demand weakens, revenue could fall 15%.', none), []);
   assert.deepEqual(unsupportedClaims('Revenue grew 25% year-on-year.', none), ['growth claim without a stored comparative period (grew)']);
 });
+
+const segmentRows = (period, revenues) => ({ id: 'G1', source_type: 'segment_results', verification_status: 'verified', url: 'u', evidence: { reporting_period: period, segments: revenues.map((r, i) => ({ segment: 'S' + i, revenue_crore: r })) } });
+
+test('segments that do not add up to total income are said and lower the claims; only a total five times off or another period closes the gate', () => {
+  const company5000 = () => statement({ net_profit: inr(500e7), total_income: inr(5000e7) });
+  const status = (segments) => { const s = buildSnapshot(pack('X Ltd', [company5000(), segments]), { now: NOW }); return [s.status, s.issues.filter((i) => i.code.startsWith('SEGMENT')).map((i) => i.code + ':' + i.severity).join()]; };
+  assert.deepEqual(status(segmentRows('2026-09', [3000, 2050])), ['partial', ''], 'within 2%: no segment issue (partial only for the missing comparison)');
+  assert.deepEqual(status(segmentRows('2026-09', [6000, 3750])), ['partial', 'SEGMENT_TOTAL_DIFFERS:warning'], 'inter-segment sales: 1.95 times, as a bank files');
+  assert.deepEqual(status(segmentRows('2026-09', [2300])), ['partial', 'SEGMENT_TOTAL_DIFFERS:warning'], 'other income left out: 0.46 times');
+  assert.deepEqual(status(segmentRows('2026-09', [300000, 200000])), ['failed', 'SEGMENT_TOTAL_MISMATCH:critical'], '100 times off: a unit error');
+  assert.deepEqual(status(segmentRows('2026-09', [50])), ['failed', 'SEGMENT_TOTAL_MISMATCH:critical']);
+  assert.deepEqual(status(segmentRows('2026-06', [3000, 2000])), ['failed', 'SEGMENT_PERIOD_MISMATCH:critical'], 'segments of another quarter');
+  assert.equal(withSnapshot(pack('X Ltd', [company5000(), segmentRows('2026-09', [6000, 3750])]), { now: NOW }).action_gate, 'EVIDENCE_READY');
+});
