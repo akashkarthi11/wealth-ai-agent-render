@@ -164,3 +164,10 @@ test('the ranking prompt allows a fair value only from figures in a note', () =>
   assert.match(system, /fair_value may be given only when a note holds the figures to derive it/);
   assert.match(system, /Never copy a price or a pe_ratio into fair_value/);
 });
+
+test('the ranking accepts a shortlist of 75 shares, ranked in chunks', async () => {
+  const candidates = Array.from({ length: 75 }, (_, i) => cand('S' + String(i).padStart(3, 'A')));
+  const fetchImpl = async () => reply({ ranked: [] });
+  const out = await d2Rank({ body: { top: 10, candidates }, fetchImpl, token: 't', env: {} });
+  assert.deepEqual(out.ranked, []);
+});
