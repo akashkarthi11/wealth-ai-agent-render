@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createHandler } from '../lib/handler.js';
-import { agentPrompt, d2Agent, d2Rank, rankPrompt, readRanked, validateAgent } from '../lib/discover2.js';
+import { agentPrompt, d2Agent, d2Rank, parseJson, rankPrompt, readAgent, readRanked, validateAgent } from '../lib/discover2.js';
 
 const reply = (content) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ choices: [{ message: { content: typeof content === 'string' ? content : JSON.stringify(content) }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 20 } }) });
 const STATEMENT = { id: 'src-1', type: 'financial_statement', title: 'Q2 results', publisher: 'NSE', publishedAt: '2026-11-12', excerpt: 'Revenue 100 cr, profit 12 cr', evidence: { revenue_crore: 100 }, status: 'verified' };
@@ -170,4 +170,28 @@ test('the ranking accepts a shortlist of 75 shares, ranked in chunks', async () 
   const fetchImpl = async () => reply({ ranked: [] });
   const out = await d2Rank({ body: { top: 10, candidates }, fetchImpl, token: 't', env: {} });
   assert.deepEqual(out.ranked, []);
+});
+
+test('an answer in a code fence, after a few words or cut off by the token limit is still read; nothing readable stays unreadable', () => {
+  const entry = (t) => '{"ticker":"' + t + '","score":70,"thesis":"Good.","scenario":{"bear":"a","base":"b","bull":"c","assumptions":"d"},"fair_value":null}';
+  const chunk = [cand('AAA', 100), cand('BBB', 100), cand('CCC', 100)];
+  const full = '{"ranked":[' + entry('AAA') + ',' + entry('BBB') + ']}';
+  assert.equal(readRanked('Here it is:\n```json\n' + full + '\n```', chunk).ranked.length, 2);
+  // cut in the middle of the third entry: the two finished ones are kept
+  assert.deepEqual(readRanked('{"ranked":[' + entry('AAA') + ',' + entry('BBB') + ',{"ticker":"CCC","score":60,"thesis":"Cut off in the mi', chunk).ranked.map((r) => r.ticker), ['AAA', 'BBB']);
+  // cut inside an entry's scenario: only the finished entry is kept
+  assert.deepEqual(readRanked('{"ranked":[' + entry('AAA') + ',{"ticker":"BBB","score":60,"thesis":"x","scenario":{"bear":"a","base":"b', chunk).ranked.map((r) => r.ticker), ['AAA']);
+  const req = { sources: [{ id: '1' }] };
+  const cut = readAgent('{"available": true, "score": 7, "finding": "Strong margins.", "concern": "Debt", "evidence_ids": ["1", "', req);
+  assert.equal(cut.score, 7);
+  assert.equal(cut.finding, 'Strong margins.');
+  assert.equal(readAgent('Sure. {"available": false, "score": 0, "finding": "n/a", "concern": "", "evidence_ids": []} Hope that helps', req).available, false);
+  assert.equal(parseJson('no json here'), null);
+  assert.equal(parseJson('{"a": '), null);
+  assert.throws(() => readRanked('nothing', chunk), (e) => e.code === 'BAD_ANSWER');
+});
+
+test('an unreadable model answer is refused as BAD_ANSWER with how the model stopped, for the log', async () => {
+  const fetchImpl = async () => reply('I cannot answer that.');
+  await assert.rejects(d2Agent({ body: BASE, fetchImpl, token: 't', env: {} }), (e) => e.code === 'BAD_ANSWER' && /finish=/.test(e.detail) && /chars=21/.test(e.detail));
 });
