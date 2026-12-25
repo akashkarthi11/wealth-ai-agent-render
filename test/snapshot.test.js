@@ -260,3 +260,31 @@ test('segments that do not add up to total income are said and lower the claims;
   assert.deepEqual(status(segmentRows('2026-06', [3000, 2000])), ['failed', 'SEGMENT_PERIOD_MISMATCH:critical'], 'segments of another quarter');
   assert.equal(withSnapshot(pack('X Ltd', [company5000(), segmentRows('2026-09', [6000, 3750])]), { now: NOW }).action_gate, 'EVIDENCE_READY');
 });
+
+test('a profit above the income is a warning when earnings per share and the earlier quarters bear it out, and still an error when they do not', () => {
+  const crore = 1e7;
+  const eps = (value) => ({ unit: 'INRPerShare', value });
+  const quarter = (period_end, revenue_cr, net_profit_cr, e) => ({ period_end, months: 3, revenue_cr, net_profit_cr, eps: e });
+  // ABREL, Sep-2026: a one-off gain of 918.70 crore on 860.86 crore of income.
+  const past = [quarter('2026-09-30', 825.03, 918.70, 77.51), quarter('2026-06-30', 188.85, -34.59, -3.48), quarter('2026-03-31', 82.61, -110.31, 0.98), quarter('2025-12-31', 81.17, -75.31, -6.59), quarter('2025-09-30', 97.84, -17.82, -1.43)];
+  const abrel = (profit, perShare, periods = past) => pack('Aditya Birla Real Estate Limited', [statement({ net_profit: inr(profit * crore), total_income: inr(860.86 * crore), revenue: inr(825.03 * crore), eps: eps(perShare) }), history(periods)]);
+  const real = buildSnapshot(abrel(918.7, 77.51), { now: NOW });
+  assert.equal(real.status, 'partial');
+  assert.ok(real.issues.some((i) => i.code === 'PROFIT_ABOVE_INCOME' && i.severity === 'warning'));
+  assert.equal(real.derived.net_margin_pct, undefined, 'no margin above 100% is offered to the models');
+  assert.equal(real.comparatives.quarters[0].net_margin_pct, null);
+  assert.equal(withSnapshot(abrel(918.7, 77.51), { now: NOW }).action_gate, 'EVIDENCE_READY');
+  // the same profit 100 times too large: the share count no longer fits
+  assert.equal(buildSnapshot(abrel(91870, 77.51), { now: NOW }).status, 'failed');
+  // no earlier quarters, or no earnings per share: nothing bears it out
+  assert.equal(buildSnapshot(abrel(918.7, 77.51, past.slice(0, 2)), { now: NOW }).status, 'failed');
+  assert.equal(buildSnapshot(pack('X Ltd', [statement({ net_profit: inr(918.7 * crore), total_income: inr(860.86 * crore) }), history(past)]), { now: NOW }).status, 'failed');
+});
+
+test('segments that match the revenue from operations are no unit error when other income is most of the total', () => {
+  // MMTC, Sep-2026: 1.27 crore of sales, 37.92 crore of total income.
+  const mmtc = (segment) => buildSnapshot(pack('MMTC Limited', [statement({ net_profit: inr(25.17e7), total_income: inr(37.92e7), revenue: inr(1.27e7) }), segmentRows('2026-09', [segment])]), { now: NOW });
+  assert.equal(mmtc(1.3).status, 'partial');
+  assert.ok(mmtc(1.3).issues.some((i) => i.code === 'SEGMENT_TOTAL_DIFFERS'));
+  assert.equal(mmtc(1300).status, 'failed', 'a unit error is still an error');
+});

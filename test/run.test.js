@@ -6,7 +6,11 @@ import { GATEWAY } from '../lib/model.js';
 import { PAUSE_MS, advanceRun, replayStep, runStatus, startRun } from '../lib/run.js';
 
 const USER = '11111111-1111-1111-1111-111111111111';
-const NOW = Date.parse('2026-11-30T12:00:00Z');
+// Today: the pack's freshness limits are measured from the real clock, so fixed dates would close the evidence gate as they age.
+const NOW = Date.now();
+const TODAY = new Date(NOW + 5.5 * 3_600_000).toISOString().slice(0, 10);
+const QUARTER_END = new Date(NOW - 60 * 86_400_000).toISOString().slice(0, 10);
+const FIGURES = { net_profit: { unit: 'INR', value: 1000000000 }, total_income: { unit: 'INR', value: 10000000000 } };
 const MESSAGE = 'Sample Industries shows revenue of 1,200 crore and profit after tax of 150 crore, up 12% on the year. The price of 458.65 sits above the 50 day average of 441.20, and the RSI of 58 is neutral. These facts support the case, but the valuation is not yet shown.';
 const SUMMARY = 'Revenue of 1,200 crore and profit after tax of 150 crore are up 12% on the year. The price of 458.65 is above the average of 441.20 and the RSI of 58 is neutral, so the case is supported but valuation is still open.';
 const ANALYST = { message: MESSAGE, summary: SUMMARY, key_evidence: ['s1', 'invented-ref'], main_risk: 'Valuation is not shown.', current_position: 'buy', opponent_argument_challenged: 'None yet.' };
@@ -18,7 +22,7 @@ const iso = (hoursAgo) => new Date(NOW - hoursAgo * 3_600_000).toISOString();
 function fakeDb({ held = true, picked = false, evidenceReady = true } = {}) {
   const s = { runs: [], jobs: [], messages: [], outputs: [], cases: [], reports: [], predictions: [], failJobUpdate: false, statements: [] };
   const sources = evidenceReady
-    ? [{ id: 's1', source_type: 'financial_statement', title: 'Statement', url: 'https://nsearchives.nseindia.in/s', publisher: 'NSE', published_at: iso(24 * 20), retrieved_at: iso(24 * 20), excerpt: 'x', evidence: { company: 'Sample Industries Limited' }, verification_status: 'verified' },
+    ? [{ id: 's1', source_type: 'financial_statement', title: 'Statement', url: 'https://nsearchives.nseindia.in/s', publisher: 'NSE', published_at: iso(24 * 20), retrieved_at: iso(24 * 20), excerpt: 'x', evidence: { company: 'Sample Industries Limited', consolidated: 'Consolidated', reporting_period: QUARTER_END.slice(0, 7), reporting_period_end: QUARTER_END, figures: FIGURES }, verification_status: 'verified' },
       { id: 't1', source_type: 'technical_indicator', title: 'Technicals', url: 'https://smartapi.angelone.in/t', publisher: 'Angel One / Wealth', published_at: iso(30), retrieved_at: iso(2), excerpt: 'x', evidence: {}, verification_status: 'verified' }]
     : [];
   const run = (id) => s.runs.find((r) => r.id === id);
@@ -148,7 +152,7 @@ test('AI Discover starts a run for a stock nobody holds, but only one the search
 test('an AI Discover debate that ends in BUY writes its buy price and portfolio share in the report and saves no predictions', async () => {
   const db = fakeDb({ held: false, picked: true });
   const { runId } = await startRun({ db, userId: USER, ticker: 'ABB', discover: true, now: NOW });
-  assert.equal(db.state.runs[0].run_key, 'discover:ABB:2026-11-30:d' + TOTAL_STEPS);
+  assert.equal(db.state.runs[0].run_key, 'discover:ABB:' + TODAY + ':d' + TOTAL_STEPS);
   const answers = debateAnswers();
   answers[CIO_STEP] = modelReply({ ...CIO, buy_price: 450, allocation_pct: 2.5 });
   const { fetchImpl } = model(answers);
@@ -171,7 +175,7 @@ test('starting twice on the same day gives the same run', async () => {
   assert.equal(first.created, true);
   assert.equal(again.created, false);
   assert.equal(first.runId, again.runId);
-  assert.equal(db.state.runs[0].run_key, 'HAL:2026-11-30:d' + TOTAL_STEPS);
+  assert.equal(db.state.runs[0].run_key, 'HAL:' + TODAY + ':d' + TOTAL_STEPS);
   assert.equal(db.state.jobs.length, 1);
 });
 
@@ -191,7 +195,7 @@ test('a full debate: fifteen steps saved in order, two web research rounds, case
   assert.equal(db.state.messages[0].agent_key, 'bull-nemotron-free');
   assert.deepEqual(db.state.messages[0].metadata.key_evidence, ['s1'], 'an invented evidence reference is dropped');
   assert.equal(db.state.messages[CIO_STEP].metadata.current_position, 'BUY');
-  assert.equal(db.state.messages[CIO_STEP].metadata.confidence, 100, 'confidence is clamped to 100');
+  assert.equal(db.state.messages[CIO_STEP].metadata.confidence, 65, 'without earlier quarters the figures are partial, which caps the confidence');
   assert.equal(db.state.outputs.length, TOTAL_STEPS);
   assert.equal(db.state.outputs[0].model, 'nvidia/nemotron-3.5-lightning-free');
   assert.equal(db.state.outputs[0].prompt, 900);
@@ -398,6 +402,29 @@ test('a CIO that asks for more data with a ready gate is not the result: what it
   assert.equal(db.state.reports[0].json.debate.gap_search, true);
   assert.ok(db.state.outputs.some((o) => o.agent_key === 'cio-gap-request'), 'the first call is on record, so the pause between model calls counts it');
   assert.equal(db.state.predictions.length, 2);
+});
+
+test('a final answer that cannot be read is asked again and never saved as DATA REQUIRED; when it stays unreadable the run stops without a report', async () => {
+  const broken = reply(200, { choices: [{ message: { content: '{"message": "COMPLETE ADJUDICATION: the debate returned to three pillars", "summary": "Hold."]}</think>{"' }, finish_reason: 'stop' }], usage: { prompt_tokens: 900, completion_tokens: 300 } });
+  const db = fakeDb();
+  const { runId } = await startRun({ db, userId: USER, ticker: 'HAL', now: NOW });
+  const answers = debateAnswers();
+  answers[CIO_STEP] = broken;
+  answers.push(modelReply({ ...CIO, decision: 'HOLD', confidence: 55 }));
+  const { fetchImpl, calls } = model(answers);
+  const results = await drive(db, runId, fetchImpl);
+  assert.equal(results[results.length - 1].status, 'completed');
+  assert.equal(results.filter((r) => r.gapSearch).length, 0, 'an unreadable answer is no request for more data');
+  assert.equal(calls.length, TOTAL_STEPS + 1, 'only the final answer is asked again');
+  assert.equal(db.state.reports[0].json.decision, 'HOLD');
+
+  const other = fakeDb();
+  const second = await startRun({ db: other, userId: USER, ticker: 'HAL', now: NOW });
+  const never = debateAnswers();
+  never[CIO_STEP] = broken;
+  const stopped = await drive(other, second.runId, model(never).fetchImpl);
+  assert.notEqual(stopped[stopped.length - 1].status, 'completed');
+  assert.equal(other.state.reports.length, 0);
 });
 
 test('a CIO that still asks for more data after the search is the result: it is not asked a third time', async () => {
