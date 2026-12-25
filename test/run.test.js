@@ -168,6 +168,40 @@ test('an AI Discover debate that ends in BUY writes its buy price and portfolio 
   assert.equal(db.state.predictions.length, 0, 'the prices of a share nobody holds are not kept up, so its call is not scored');
 });
 
+test('a share AI Discover examines again on the same day gets a new run, never its finished one', async () => {
+  const db = fakeDb({ held: false, picked: true });
+  const start = () => startRun({ db, userId: USER, ticker: 'ABB', discover: true, now: NOW });
+  const first = await start();
+  const going = await start();
+  assert.equal(going.runId, first.runId, 'one that is still going is continued');
+  assert.equal(going.created, false);
+
+  db.state.runs[0].status = 'completed';
+  const second = await start();
+  assert.equal(second.created, true);
+  assert.notEqual(second.runId, first.runId);
+  assert.equal(second.status, 'queued');
+  assert.equal(second.nextStep, 0);
+  assert.equal(db.state.runs[1].run_key, 'discover:ABB:' + TODAY + ':d' + TOTAL_STEPS + ':2');
+  assert.equal(db.state.jobs.length, 2, 'the new run has its own job');
+  assert.equal((await start()).runId, second.runId);
+
+  db.state.runs[1].status = 'failed';
+  const third = await start();
+  assert.equal(third.created, true, 'a stopped run would go on with its old evidence');
+  assert.equal(db.state.runs[1].status, 'failed');
+});
+
+test('AI Discover does not examine one share without end in a day', async () => {
+  const db = fakeDb({ held: false, picked: true });
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await startRun({ db, userId: USER, ticker: 'ABB', discover: true, now: NOW })).created, true);
+    db.state.runs[i].status = 'completed';
+  }
+  await assert.rejects(() => startRun({ db, userId: USER, ticker: 'ABB', discover: true, now: NOW }), (e) => e.code === 'BAD_REQUEST');
+  assert.equal(db.state.runs.length, 10);
+});
+
 test('starting twice on the same day gives the same run', async () => {
   const db = fakeDb();
   const first = await startRun({ db, userId: USER, ticker: 'hal', now: NOW });
