@@ -2,13 +2,23 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createHandler } from '../lib/handler.js';
-import { SEARCHES, datesAhead, ideasPrompt, pickHeadlines, readIdeas, sameTopic, validateIdeas, videoIdeas } from '../lib/videoideas.js';
+import { SEARCHES, TOP_STORIES, TRENDING, cleanKeywords, datesAhead, ideasPrompt, matches, pickHeadlines, pickTrending, pickVideos, readIdeas, sameTopic, validateIdeas, videoIdeas } from '../lib/videoideas.js';
 
 const TODAY = '2026-12-25';
 const reply = (content) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ choices: [{ message: { content: typeof content === 'string' ? content : JSON.stringify(content) }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 20 } }) });
 const item = (title, n, day, publisher = 'Mint') => '<item><title>' + title + '</title><link>https://news.google.com/rss/articles/' + n + '</link><pubDate>' + new Date(day + 'T05:00:00Z').toUTCString()
   + '</pubDate><source url="https://example.com">' + publisher + '</source></item>';
 const feed = (...items) => ({ ok: true, status: 200, text: async () => '<rss><channel>' + items.join('') + '</channel></rss>' });
+const down = { ok: false, status: 503, text: async () => '' };
+const SEARCH = 'https://news.google.com/rss/search';
+const COUNT = encodeURIComponent(' when:2d');
+// One trending search as Google lists it: the words, about how many searches, and the headlines under it.
+const trend = (term, traffic, ...under) => '<item><title>' + term + '</title><ht:approx_traffic>' + traffic + '</ht:approx_traffic><pubDate>' + new Date(TODAY + 'T03:00:00Z').toUTCString() + '</pubDate>'
+  + under.map((t) => '<ht:news_item><ht:news_item_title>' + t + '</ht:news_item_title><ht:news_item_url>https://example.com/x</ht:news_item_url></ht:news_item>').join('') + '</item>';
+const VIDEOS = [
+  { id: 'abcdefghijk', title: 'ITR deadline: what to do before 31 December', channel: 'Money Channel', views: 420000, publishedAt: '2026-12-23' },
+  { id: 'lmnopqrstuv', title: 'Old video on gold', channel: 'Gold Talk', views: 90000, publishedAt: '2026-12-19T10:00:00Z' },
+];
 
 const HEADLINES = [
   { id: 'N1', title: 'More SIPs stopped than started in November', publisher: 'Mint', url: 'https://news.google.com/rss/articles/1', publishedAt: '2026-12-23' },
@@ -97,10 +107,11 @@ test('one run: twelve fixed searches of the last week, one model call, checked i
   const urls = [];
   const models = [];
   const fetchImpl = async (url, init) => {
-    if (String(url).startsWith('https://news.google.com/rss/search')) {
+    if (String(url) === TOP_STORIES || String(url) === TRENDING || String(url).includes(COUNT)) return down;
+    if (String(url).startsWith(SEARCH)) {
       urls.push(String(url));
       const n = urls.length;
-      return n === 2 ? { ok: false, status: 503, text: async () => '' } : feed(item('Headline ' + n + ' - Mint', n, '2026-12-24'), item('Stale ' + n, 's' + n, '2026-11-01'));
+      return n === 2 ? down : feed(item('Headline ' + n + ' - Mint', n, '2026-12-24'), item('Stale ' + n, 's' + n, '2026-11-01'));
     }
     models.push(JSON.parse(init.body));
     return reply({ ideas: [{ title: 'What headline one means for you', angle: 'Plain words for a beginner.', why_now: 'It was in the news.', format: 'long', urgency: 'this_week', refs: ['N1'] }] });
@@ -119,11 +130,15 @@ test('one run: twelve fixed searches of the last week, one model call, checked i
   assert.equal(out.ideas.length, 1);
   assert.equal(out.ideas[0].sources[0].url, 'https://news.google.com/rss/articles/1');
   assert.equal(out.ok, true);
+  // The two feeds and the count were down: the run goes on, and the idea says the count is unknown.
+  assert.deepEqual(out.feeds, { topStories: 0, trending: 0, videos: 0, failed: 2 });
+  assert.deepEqual(out.ideas[0].keywords, ['headline one']);
+  assert.deepEqual(out.ideas[0].signals, { deadlineDays: null, stories: null, storyDays: 2, topStories: 0, trending: [] });
 });
 
 test('with no headline and no date ahead the model is not asked', async () => {
   const fetchImpl = async (url) => {
-    if (String(url).startsWith('https://news.google.com/')) return { ok: false, status: 503, text: async () => '' };
+    if (String(url).startsWith('https://news.google.com/') || String(url) === TRENDING) return down;
     throw new Error('no model call should be made');
   };
   const out = await videoIdeas({ body: { today: '2026-10-10' }, fetchImpl, token: 't', env: {} });
@@ -134,7 +149,7 @@ test('with no headline and no date ahead the model is not asked', async () => {
 
 test('the handler serves video_ideas only with the key and refuses a bad request', async () => {
   const KEY = 'k'.repeat(40);
-  const fetchImpl = async (url) => (String(url).startsWith('https://news.google.com/') ? feed(item('Gold price news - Mint', 1, '2026-12-24'))
+  const fetchImpl = async (url) => (String(url) === TRENDING ? down : String(url).startsWith('https://news.google.com/') ? feed(item('Gold price news - Mint', 1, '2026-12-24'))
     : reply({ ideas: [{ title: 'Gold in plain words', angle: 'What moves the price.', why_now: 'In the news.', refs: ['N1'] }] }));
   const handle = createHandler({ env: { WEALTH_AGENT_KEY: KEY }, fetchImpl, log: () => {} });
   const auth = { authorization: 'Bearer ' + KEY, 'x-vercel-oidc-token': 'oidc' };
@@ -144,4 +159,122 @@ test('the handler serves video_ideas only with the key and refuses a bad request
   assert.equal(ok.status, 200);
   assert.equal(ok.body.ideas[0].title, 'Gold in plain words');
   assert.equal((await send({ action: 'video_ideas', today: 'soon' }, auth)).status, 400);
+});
+
+test('a text holds a phrase when every word of it is there, in any order, a plural counting as its singular', () => {
+  assert.equal(matches('Banks cut FD rates again', ['fd rate']), true);
+  assert.equal(matches('Fixed deposit rate cut by two banks', ['fd rates', 'fixed deposits']), true);
+  assert.equal(matches('How to organise your accounts', ['organise bank accounts']), false);
+  assert.equal(matches('Gold medal for India', ['gold price']), false);
+  assert.equal(matches('Anything', []), false);
+  assert.equal(matches('Anything', ['']), false);
+  assert.equal(matches('Gas prices', ['ga']), false);
+  assert.equal(matches('Tax news today', ['new tax']), false);
+  assert.equal(matches('A new tax rule', ['tax news']), false);
+  assert.equal(matches('SIPs and FDs compared', ['sip', 'nothing else']), true);
+});
+
+test('search phrases are cleaned: plain lowercase words, three words and three phrases at most, the title standing in when none is usable', () => {
+  assert.deepEqual(cleanKeywords(['ITR Deadline!', ' belated  return ', 'itr deadline', 'one two three four', 'the', 'x', 'c', 'fd rates'], 'A title'), ['itr deadline', 'belated return', 'fd rates']);
+  assert.deepEqual(cleanKeywords(undefined, 'Why are people stopping their SIPs?'), ['people stopping']);
+  assert.deepEqual(cleanKeywords([7, null, {}, ['x y']], 'RBI rate decision'), ['rbi rate']);
+  assert.deepEqual(cleanKeywords(['a'.repeat(50)], 'What is it for you?'), []);
+});
+
+test('videos from the BSS are kept only when well formed, once each, fifteen at most', () => {
+  const many = Array.from({ length: 20 }, (_, i) => ({ id: 'video' + String(i).padStart(6, '0'), title: 'Video ' + i, channel: 'C', views: i, publishedAt: '2026-12-20' }));
+  const picked = pickVideos([...VIDEOS, VIDEOS[0], { id: 'short', title: 'Bad id', views: 1, publishedAt: '2026-12-20' }, { id: 'abcdefghij1', title: '', views: 1, publishedAt: '2026-12-20' },
+    { id: 'abcdefghij2', title: 'No count', views: 'many', publishedAt: '2026-12-20' }, { id: 'abcdefghij3', title: 'No day', views: 1, publishedAt: 'soon' }, { id: 'abcdefghij4', title: 'Negative', views: -1, publishedAt: '2026-12-20' }, 'x', ...many]);
+  assert.equal(picked.length, 15);
+  assert.deepEqual(picked[0], { id: 'V1', videoId: 'abcdefghijk', title: VIDEOS[0].title, channel: 'Money Channel', views: 420000, publishedAt: '2026-12-23', url: 'https://www.youtube.com/watch?v=abcdefghijk' });
+  assert.equal(picked[1].publishedAt, '2026-12-19');
+  assert.equal(picked[2].title, 'Video 0');
+  assert.deepEqual(pickVideos('nonsense'), []);
+  assert.equal(validateIdeas({ today: TODAY, videos: VIDEOS }).videos.length, 2);
+  assert.deepEqual(validateIdeas({ today: TODAY }).videos, []);
+});
+
+test('trending searches are kept only when they are about money, once each, eight at most', () => {
+  const xml = '<rss><channel>' + [
+    trend('india vs australia', '50000+', 'India win the toss'),
+    trend('itr refund status', '2000+', 'ITR refund delayed? How to check the status'),
+    trend('weather tomorrow', '1000+'),
+    trend('new rule from january', '500+', 'UPI rules change from 1 January'),
+    trend('ITR Refund Status', '200+'),
+    ...Array.from({ length: 10 }, (_, i) => trend('gold rate city ' + i, '100+')),
+  ].join('') + '</channel></rss>';
+  const picked = pickTrending(xml);
+  assert.equal(picked.length, 8);
+  assert.deepEqual(picked[0], { id: 'T1', term: 'itr refund status', traffic: '2000+', day: TODAY, about: 'itr refund status ITR refund delayed? How to check the status' });
+  assert.equal(picked[1].term, 'new rule from january');
+  assert.match(picked[1].about, /UPI rules change/);
+  assert.deepEqual(pickTrending(''), []);
+  assert.deepEqual(pickTrending('<rss><channel>' + trend('cricket score', '9000+') + '</channel></rss>'), []);
+});
+
+test('the prompt lists the watched videos and the trending searches, and an idea may come from them', () => {
+  const videos = pickVideos(VIDEOS);
+  const trending = pickTrending('<rss>' + trend('itr refund status', '2000+') + '</rss>');
+  const prompt = ideasPrompt({ ...CTX, videos, trending });
+  assert.match(prompt.user, /WATCHED ON YOUTUBE:\nV1 \| 2026-12-23 \| Money Channel \| 420000 views \| ITR deadline/);
+  assert.match(prompt.user, /TRENDING SEARCHES:\nT1 \| itr refund status \| 2000\+ searches/);
+  assert.match(ideasPrompt(CTX).user, /WATCHED ON YOUTUBE:\nnone\nTRENDING SEARCHES:\nnone\n/);
+  assert.match(prompt.system, /never copy a video's title/);
+  assert.match(prompt.system, /"keywords"/);
+  const answer = { ideas: [
+    { title: 'The last date for a late tax return', angle: 'Who needs it.', refs: ['V1', 'D1', 'T1'], urgency: 'this_week', keywords: ['ITR deadline', 'belated return'] },
+    { title: 'What a week-old gold video tells us', angle: 'Interest in gold.', refs: ['V2'], urgency: 'this_week' },
+    { title: 'An idea from a video that was not sent', angle: 'Nothing behind it.', refs: ['V9', 'T9'] },
+  ] };
+  const out = readIdeas(JSON.stringify(answer), { ...CTX, videos, trending });
+  assert.deepEqual(out.ideas.map((i) => [i.title, i.urgency]), [['The last date for a late tax return', 'this_week'], ['What a week-old gold video tells us', 'this_month']]);
+  assert.deepEqual(out.ideas[0].sources, [
+    { kind: 'video', title: VIDEOS[0].title, publisher: 'Money Channel', url: 'https://www.youtube.com/watch?v=abcdefghijk', date: '2026-12-23', views: 420000 },
+    { kind: 'date', title: DATES[0].label, publisher: '', url: '', date: '2026-12-31' },
+    { kind: 'search', title: 'itr refund status', publisher: '2000+ searches', url: '', date: TODAY },
+  ]);
+  assert.deepEqual(out.ideas[0].keywords, ['itr deadline', 'belated return']);
+  assert.deepEqual(out.ideas[0].signals, { deadlineDays: 6 });
+  assert.deepEqual(out.ideas[1].keywords, ['week old']);
+  assert.deepEqual(out.ideas[1].signals, { deadlineDays: null });
+  assert.equal(out.dropped.ungrounded, 1);
+});
+
+test('one run with the feeds up: videos reach the model, and each idea leaves with its counts', async () => {
+  const asked = [];
+  const models = [];
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    asked.push([u, init]);
+    if (u === TOP_STORIES) return feed(item('ITR deadline nears: belated return rules - Mint', 't1', TODAY), item('Tata Motors results beat estimates - ET', 't2', TODAY, 'ET'), item('Income tax notice? ITR deadline is 31 December - ET', 't3', TODAY, 'ET'));
+    if (u === TRENDING) return { ok: true, status: 200, text: async () => '<rss><channel>' + trend('india vs australia', '50000+') + trend('itr deadline extended', '5000+', 'Is the ITR deadline extended?') + '</channel></rss>' };
+    if (u.startsWith(SEARCH) && u.includes(COUNT)) {
+      // Google's search is loose: of the four headlines it lists for each phrase only the ones holding the words count, and one headline listed twice counts once.
+      return u.includes('belated') ? feed(item('Belated return: who can file - Mint', 'c5', TODAY), item('ITR deadline: three days left - Mint', 'c1', TODAY))
+        : feed(item('ITR deadline: three days left - Mint', 'c1', TODAY), item('Last ITR deadline of the year - ET', 'c2', TODAY, 'ET'), item('Tax department sends notices - Mint', 'c3', TODAY), item('Deadline for car recall - Mint', 'c4', TODAY));
+    }
+    if (u.startsWith(SEARCH)) return feed(item('Search headline ' + asked.length + ' - Mint', 's' + asked.length, '2026-12-24'));
+    models.push(JSON.parse(init.body));
+    return reply({ ideas: [
+      { title: 'The last date for a late tax return', angle: 'Who needs it and how.', why_now: 'The date is near.', format: 'long', urgency: 'this_week', refs: ['D1', 'V1'], keywords: ['itr deadline', 'belated return', 'late tax return'] },
+      { title: 'How to plan money for the new year', angle: 'Simple steps.', why_now: 'A new year starts.', refs: ['D2'], keywords: ['money plan'] },
+    ] });
+  };
+  const out = await videoIdeas({ body: { today: TODAY, max: 3, covered: [], videos: VIDEOS }, fetchImpl, token: 't', env: {} });
+  assert.deepEqual(out.feeds, { topStories: 3, trending: 1, videos: 2, failed: 0 });
+  // Twelve searches and the two money top stories; the company result is not about personal money.
+  assert.equal(out.headlines, 14);
+  assert.equal(models.length, 1);
+  assert.match(models[0].messages[1].content, /V1 \| 2026-12-23 \| Money Channel \| 420000 views/);
+  assert.match(models[0].messages[1].content, /T1 \| itr deadline extended \| 5000\+ searches/);
+  assert.doesNotMatch(models[0].messages[1].content, /australia|Tata Motors/);
+  assert.equal(out.ideas.length, 2);
+  assert.deepEqual(out.ideas[0].signals, { deadlineDays: 6, stories: 3, storyDays: 2, topStories: 2, trending: ['itr deadline extended'] });
+  assert.deepEqual(out.ideas[1].signals, { deadlineDays: 7, stories: 0, storyDays: 2, topStories: 0, trending: [] });
+  assert.equal(out.ideas[0].sources[1].kind, 'video');
+  // Two count searches for the first idea (its first two phrases), one for the second; every address asked is one of the fixed ones.
+  const counts = asked.filter(([u]) => u.includes(COUNT)).map(([u]) => decodeURIComponent(u.split('q=')[1].split('&')[0]));
+  assert.deepEqual(counts.sort(), ['belated return when:2d', 'itr deadline when:2d', 'money plan when:2d']);
+  assert.ok(asked.every(([u]) => u === TOP_STORIES || u === TRENDING || u.startsWith(SEARCH + '?q=') || u.includes('ai-gateway') || !u.startsWith('https://news.google.com')));
+  assert.ok(asked.filter(([u]) => u.startsWith('https://news.google.com') || u === TRENDING).every(([, init]) => !init.body && Object.keys(init.headers).join() === 'User-Agent'));
 });
