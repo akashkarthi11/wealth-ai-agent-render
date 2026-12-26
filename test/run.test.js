@@ -60,6 +60,7 @@ function fakeDb({ held = true, picked = false, evidenceReady = true } = {}) {
       if (/SELECT id, symbol, exchange FROM wealth_instruments/.test(sql)) return { rows: [{ id: 'inst-1', symbol: p[0], exchange: 'NSE' }] };
       if (/FROM wealth_instrument_prices/.test(sql)) return { rows: [{ as_of: iso(2), price: '458.65', source: 'angel-one', fetched_at: iso(2) }] };
       if (/FROM wealth_stock_advisor_research_sources/.test(sql)) return { rows: sources };
+      if (/'\{cio_votes\}'/.test(sql)) { const r = run(p[0]); r.progress_json = { ...r.progress_json, cio_votes: JSON.parse(p[1]) }; r.status = 'running'; return { rows: [] }; }
       if (/cio_gap/.test(sql)) { const r = run(p[0]); r.progress_json = { ...r.progress_json, cio_gap: JSON.parse(p[1]) }; r.status = 'running'; return { rows: [] }; }
       if (/SET progress_json = jsonb_set/.test(sql)) { const r = run(p[0]); r.progress_json = { evidence_package: JSON.parse(p[1]) }; r.stock_name = p[2]; r.asset_type = p[3]; return { rows: [] }; }
       if (/INSERT INTO wealth_stock_advisor_messages/.test(sql)) {
@@ -223,14 +224,14 @@ test('a full debate: fifteen steps saved in order, two web research rounds, case
   const last = results[results.length - 1];
   assert.equal(last.status, 'completed');
   assert.equal(last.decision, 'BUY');
-  assert.equal(calls.length, TOTAL_STEPS, 'one model call per step, no summary retry');
+  assert.equal(calls.length, TOTAL_STEPS + 1, 'one model call per step and one more for the final decision, no summary retry');
   assert.deepEqual(db.state.messages.map((m) => m.sequence_no), Array.from({ length: TOTAL_STEPS }, (_, i) => i));
   assert.equal(db.state.messages[0].speaker, 'Bull Analyst · Nemotron Free');
   assert.equal(db.state.messages[0].agent_key, 'bull-nemotron-free');
   assert.deepEqual(db.state.messages[0].metadata.key_evidence, ['s1'], 'an invented evidence reference is dropped');
   assert.equal(db.state.messages[CIO_STEP].metadata.current_position, 'BUY');
   assert.equal(db.state.messages[CIO_STEP].metadata.confidence, 65, 'without earlier quarters the figures are partial, which caps the confidence');
-  assert.equal(db.state.outputs.length, TOTAL_STEPS);
+  assert.equal(db.state.outputs.length, TOTAL_STEPS + 1);
   assert.equal(db.state.outputs[0].model, 'nvidia/nemotron-3.5-lightning-free');
   assert.equal(db.state.outputs[0].prompt, 900);
   assert.deepEqual(db.state.cases.map((c) => c.side), ['bull', 'bear']);
@@ -419,7 +420,7 @@ test('a CIO that asks for more data with a ready gate is not the result: what it
   const last = results[results.length - 1];
   assert.equal(last.status, 'completed');
   assert.equal(last.decision, 'HOLD');
-  assert.equal(calls.length, TOTAL_STEPS + 1, 'the CIO is asked twice, nobody else again');
+  assert.equal(calls.length, TOTAL_STEPS + 2, 'the CIO is asked again after the search and once more to agree, nobody else again');
   assert.equal(db.state.messages.length, TOTAL_STEPS, 'only the second answer is saved as the CIO message');
   const cio = db.state.messages[CIO_STEP];
   assert.equal(cio.metadata.current_position, 'HOLD');
@@ -449,7 +450,7 @@ test('a final answer that cannot be read is asked again and never saved as DATA 
   const results = await drive(db, runId, fetchImpl);
   assert.equal(results[results.length - 1].status, 'completed');
   assert.equal(results.filter((r) => r.gapSearch).length, 0, 'an unreadable answer is no request for more data');
-  assert.equal(calls.length, TOTAL_STEPS + 1, 'only the final answer is asked again');
+  assert.equal(calls.length, TOTAL_STEPS + 2, 'only the final answer is asked again, and once more to agree');
   assert.equal(db.state.reports[0].json.decision, 'HOLD');
 
   const other = fakeDb();
@@ -473,7 +474,7 @@ test('a CIO that still asks for more data after the search is the result: it is 
   const last = results[results.length - 1];
   assert.equal(last.status, 'completed');
   assert.equal(last.decision, 'DATA REQUIRED');
-  assert.equal(calls.length, TOTAL_STEPS + 1);
+  assert.equal(calls.length, TOTAL_STEPS + 2);
   assert.equal(results.filter((r) => r.gapSearch).length, 1);
   assert.equal(db.state.predictions.length, 0);
 });
@@ -535,7 +536,7 @@ test('a stopped run resumes from the saved step and never repeats a saved messag
   await drive(db, runId, rest.fetchImpl);
 
   assert.deepEqual(db.state.messages.map((m) => m.sequence_no), Array.from({ length: TOTAL_STEPS }, (_, i) => i));
-  assert.equal(rest.calls.length, TOTAL_STEPS - saved);
+  assert.equal(rest.calls.length, TOTAL_STEPS + 1 - saved);
 });
 
 test('a completed run answers completed and does nothing; status lists the saved steps', async () => {
@@ -571,4 +572,53 @@ test('replay asks one step of a saved run again with what the run really had, an
   assert.match(calls[0].messages[1].content, /At step 0 the view is this/, 'the prompt holds the saved opening of the other side');
   assert.equal(db.state.messages.length, 3);
   await assert.rejects(replayStep({ db: readOnly, runId, step: 99, fetchImpl, token: 't' }), (e) => e.code === 'BAD_REQUEST');
+});
+
+const cioAnswers = (...cio) => [...debateAnswers().slice(0, CIO_STEP), ...cio.map((x) => modelReply({ ...CIO, confidence: 55, ...x }))];
+async function decide(...cio) {
+  const db = fakeDb();
+  const { runId } = await startRun({ db, userId: USER, ticker: 'HAL', now: NOW });
+  const { fetchImpl, calls } = model(cioAnswers(...cio));
+  const results = await drive(db, runId, fetchImpl);
+  return { db, results, calls, last: results[results.length - 1], message: db.state.messages[CIO_STEP], report: db.state.reports[0]?.json };
+}
+
+test('the final decision is asked until two answers agree, on the same evidence, and one message is saved', async () => {
+  const { db, calls, last, message, report } = await decide({ decision: 'HOLD' }, { decision: 'SELL' }, { decision: 'SELL' });
+  assert.equal(last.decision, 'SELL');
+  assert.equal(calls.length, TOTAL_STEPS + 2);
+  assert.deepEqual(calls[calls.length - 1].messages, calls[CIO_STEP].messages, 'every vote gets the same question');
+  assert.ok(calls.slice(0, CIO_STEP + 1).every((call) => call.temperature === 0), 'every first ask is at 0');
+  assert.deepEqual(calls.slice(CIO_STEP + 1).map((call) => call.temperature), [0.2, 0.2], 'a further vote at 0 would only repeat the first');
+  assert.equal(db.state.messages.length, TOTAL_STEPS);
+  assert.deepEqual(message.metadata.votes, ['HOLD', 'SELL', 'SELL']);
+  assert.match(message.summary, /Asked 3 times: HOLD, SELL, SELL\.$/);
+  assert.deepEqual([report.cio.votes, report.cio.not_sure], [['HOLD', 'SELL', 'SELL'], false]);
+  assert.equal(db.state.outputs.filter((o) => o.agent_key === 'cio-vote').length, 2, 'the calls held back are on record');
+});
+
+test('three different answers are saved as a HOLD that is not sure, without predictions', async () => {
+  const { db, last, report } = await decide({ decision: 'BUY' }, { decision: 'SELL' }, { decision: 'HOLD' });
+  assert.equal(last.decision, 'HOLD');
+  assert.deepEqual([report.cio.not_sure, report.cio.confidence], [true, 30]);
+  assert.match(report.cio.main_reason, /^Not sure:/);
+  assert.equal(db.state.predictions.length, 0);
+});
+
+test('an answer that contradicts itself is not counted, twice at most', async () => {
+  const torn = { decision: 'SELL', main_reason: 'The open signal mandates a HOLD.' };
+  const once = await decide(torn, { decision: 'HOLD' }, { decision: 'HOLD' });
+  assert.equal(once.last.decision, 'HOLD');
+  assert.deepEqual([once.message.metadata.votes, once.message.metadata.votes_rejected], [['HOLD', 'HOLD'], 1]);
+  const always = await decide(torn);
+  assert.equal(always.last.status, 'completed', 'a model that always contradicts itself does not ask forever');
+  assert.equal(always.calls.length, TOTAL_STEPS + 3);
+});
+
+test('when the model stops answering after the first vote, that vote is the result and the debate is not lost', async () => {
+  const db = fakeDb();
+  const { runId } = await startRun({ db, userId: USER, ticker: 'HAL', now: NOW });
+  const results = await drive(db, runId, model([...cioAnswers({ decision: 'SELL' }), reply(500, {})]).fetchImpl);
+  assert.equal(results[results.length - 1].status, 'completed');
+  assert.equal(results[results.length - 1].decision, 'SELL');
 });
