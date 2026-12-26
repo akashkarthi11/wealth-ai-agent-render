@@ -45,12 +45,15 @@ test('a filed segment margin or holding is no unsupported claim; an invented gro
   assert.match(unsupportedClaims('Revenue grew 45% year-on-year.', SNAPSHOT, tracer)[0], /growth figure 45%/);
 });
 
-test('a figure of the debate that is nowhere in the evidence is marked once, the others are left alone', () => {
+test('a figure of the debate that is nowhere in the evidence is taken out of every message, the others are left alone', () => {
   const said = 'The verified gain of 1,777 crore explains it. Paints made 24.3% and 41.9% elsewhere. The 1,777 crore is large.';
-  const marked = tracer.marked(said);
-  assert.equal(marked, 'The verified gain of 1,777 crore [not in the evidence] explains it. Paints made 24.3% and 41.9% [not in the evidence] elsewhere. The 1,777 crore [not in the evidence] is large.');
-  assert.equal(tracer.marked(marked), marked, 'marking twice changes nothing');
-  assert.equal(JSON.parse(tracer.marked(JSON.stringify({ message: said }))).message, marked, 'a saved answer stays readable');
+  const out = '[a figure that is not in the evidence]';
+  const clean = `The verified gain of ${out} explains it. Paints made 24.3% and ${out} elsewhere. The ${out} is large.`;
+  assert.deepEqual(tracer.hidden([said]), [clean]);
+  assert.deepEqual(tracer.hidden([clean]), [clean], 'a second time changes nothing');
+  assert.equal(JSON.parse(tracer.hidden([JSON.stringify({ message: said })])[0]).message, clean, 'a saved answer stays readable');
+  const doubted = 'The claim of 1,777 crore is unverified.';
+  assert.equal(tracer.hidden([said, 'A gain of 1,777 crore.', doubted])[2], `The claim of ${out} is unverified.`, 'also where one message alone would not show it');
 });
 
 test('an answer that says a figure is unproven, or names a confidence, does not claim it', () => {
