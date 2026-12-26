@@ -22,7 +22,7 @@ const iso = (hoursAgo) => new Date(NOW - hoursAgo * 3_600_000).toISOString();
 function fakeDb({ held = true, picked = false, evidenceReady = true } = {}) {
   const s = { runs: [], jobs: [], messages: [], outputs: [], cases: [], reports: [], predictions: [], failJobUpdate: false, statements: [] };
   const sources = evidenceReady
-    ? [{ id: 's1', source_type: 'financial_statement', title: 'Statement', url: 'https://nsearchives.nseindia.in/s', publisher: 'NSE', published_at: iso(24 * 20), retrieved_at: iso(24 * 20), excerpt: 'x', evidence: { company: 'Sample Industries Limited', consolidated: 'Consolidated', reporting_period: QUARTER_END.slice(0, 7), reporting_period_end: QUARTER_END, figures: FIGURES }, verification_status: 'verified' },
+    ? [{ id: 's1', source_type: 'financial_statement', title: 'Statement', url: 'https://nsearchives.nseindia.in/s', publisher: 'NSE', published_at: iso(24 * 20), retrieved_at: iso(24 * 20), excerpt: 'Revenue of 1,200 crore and profit after tax of 150 crore, up 12% on the year.', evidence: { company: 'Sample Industries Limited', consolidated: 'Consolidated', reporting_period: QUARTER_END.slice(0, 7), reporting_period_end: QUARTER_END, figures: FIGURES }, verification_status: 'verified' },
       { id: 't1', source_type: 'technical_indicator', title: 'Technicals', url: 'https://smartapi.angelone.in/t', publisher: 'Angel One / Wealth', published_at: iso(30), retrieved_at: iso(2), excerpt: 'x', evidence: {}, verification_status: 'verified' }]
     : [];
   const run = (id) => s.runs.find((r) => r.id === id);

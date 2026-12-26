@@ -161,6 +161,27 @@ test('step 26 with the stored results history: the snapshot is verified, so the 
   assert.match(second.body.summary, /Evidence check: UNVERIFIED, growth figure 45% matches no computed comparison/);
 });
 
+test('a final decision with a figure that is nowhere in the evidence is told which one and asked once more', async () => {
+  const prior = Array.from({ length: 26 }, (_, i) => ({ sequence_no: i, round_no: 1 + Math.floor(i / 2), speaker: i % 2 ? 'Bear Analyst' : 'Bull Analyst', agent_key: i % 2 ? 'bear' : 'bull', content: JSON.stringify({ message: 'Message ' + i }) }));
+  const invented = { ...CIO, main_reason: 'A one-time gain of 1,777 crore explains the fall.' };
+  const fixed = rig({ pack: samplePack(26, prior), model: [modelReply(invented), modelReply({ ...CIO, decision: 'HOLD' })] });
+  const out = await fixed.call(STEP(26));
+  assert.equal(fixed.calls.model.length, 2);
+  assert.match(fixed.calls.model[1].body.messages[1].content, /NOT ACCEPTED: these figures are not in the evidence: amount 1,777 crore/);
+  assert.equal(out.body.decision, 'HOLD', 'the corrected answer is the one kept');
+  assert.equal(out.body.figureRetryUsed, true);
+  assert.deepEqual(out.body.unsupportedClaims, []);
+
+  for (const second of [modelReply(invented), modelReply('not json'), reply(500, {})]) {
+    const kept = rig({ pack: samplePack(26, prior), model: [modelReply(invented), second] });
+    const first = await kept.call(STEP(26));
+    assert.equal(first.status, 200);
+    assert.equal(first.body.decision, 'BUY', 'no better answer: the first one stays');
+    assert.equal(first.body.confidence, 50, 'and is still marked');
+    assert.equal(first.body.evidenceQuality, 'unsupported_claims');
+  }
+});
+
 test('step 26 without all twenty-six messages is refused', async () => {
   const { call, calls } = rig({ pack: samplePack(26, [{ sequence_no: 0, round_no: 1, speaker: 'Bull Analyst', agent_key: 'bull', content: 'x' }]) });
   const out = await call(STEP(26));
