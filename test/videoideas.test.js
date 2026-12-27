@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createHandler } from '../lib/handler.js';
-import { openPhrases, SEARCHES, SEEDS, SUGGEST, TOP_STORIES, TRENDING, answers, cleanKeywords, datesAhead, searchOf, ideasPrompt, matches, pickHeadlines, pickPhrases, pickTrending, pickVideos, readIdeas, sameTopic, validateIdeas, videoIdeas } from '../lib/videoideas.js';
+import { openPhrases, SEARCHES, SEEDS, SUGGEST, TOP_STORIES, TRENDING, answers, cleanKeywords, datesAhead, searchOf, ideasPrompt, matches, pickChannel, pickHeadlines, pickPhrases, pickTrending, pickVideos, readIdeas, sameTopic, validateIdeas, videoIdeas } from '../lib/videoideas.js';
 
 const TODAY = '2026-12-25';
 const reply = (content) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ choices: [{ message: { content: typeof content === 'string' ? content : JSON.stringify(content) }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 20 } }) });
@@ -500,4 +500,55 @@ test('an empty run says which titles answered no search, three at most', async (
   const { out } = await runWith([[bad(1), bad(2)], [bad(3), bad(4)]], []);
   assert.equal(out.dropped.ungrounded, 4);
   assert.deepEqual(out.rejected.map((r) => r.title), ['A headline idea number 1', 'A headline idea number 2', 'A headline idea number 3']);
+});
+
+test('a channel is the money channel until it has search words of its own; a word that is not plain is left out', () => {
+  assert.deepEqual(pickChannel(undefined), { own: false, words: [], language: 'English', topic: '' });
+  assert.equal(pickChannel({ topic: 'Home cooking', languages: ['ta'], searchWords: [] }).own, false);
+  const kitchen = pickChannel({ topic: 'Home "cooking"\n<b>', languages: ['ta', 'en'], searchWords: ['sambar recipe', 'Dosa', 'dosa; rm', 'x', 7, 'sambar recipe', 'dosa batter'] });
+  assert.deepEqual(kitchen, { own: true, words: ['sambar recipe', 'dosa batter'], language: 'Tamil', topic: 'Home cooking b' });
+  assert.equal(pickChannel({ searchWords: Array.from({ length: 40 }, (_, i) => 'word ' + i) }).words.length, 24);
+  assert.equal(validateIdeas({ today: TODAY, channel: { searchWords: ['dosa batter'], languages: ['xx'] } }).channel.language, 'English');
+});
+
+test('the prompt of the money channel is the same with no channel and with a channel that has no words', () => {
+  const phrases = [{ id: 'S1', phrase: 'sip calculator', seed: 'sip' }];
+  const plain = ideasPrompt({ ...CTX, phrases });
+  assert.deepEqual(ideasPrompt({ ...CTX, phrases, channel: pickChannel({ topic: 'Personal finance for India', languages: ['ta', 'en'] }) }), plain);
+  assert.match(plain.system, /explains personal finance to beginners in simple spoken Tamil/);
+  assert.match(plain.system, /with "in Tamil" right after the topic/);
+});
+
+test('a channel with its own words gets its topic and its language in the prompt, and no Tamil title rule in English', () => {
+  const phrases = [{ id: 'S1', phrase: 'dosa batter recipe', seed: 'dosa batter' }];
+  const english = ideasPrompt({ ...CTX, phrases, channel: pickChannel({ topic: 'Home cooking', languages: ['en'], searchWords: ['dosa batter'] }) }).system;
+  assert.match(english, /explains "Home cooking" to beginners in simple spoken English/);
+  assert.doesNotMatch(english, /in Tamil|ask for Tamil|about money,/);
+  const tamil = ideasPrompt({ ...CTX, phrases, channel: pickChannel({ topic: 'Home cooking', languages: ['ta'], searchWords: ['dosa batter'] }) }).system;
+  assert.match(tamil, /simple spoken Tamil/);
+  assert.match(tamil, /with "in Tamil" right after the topic/);
+});
+
+test('a run for a channel with its own words reads its searches and news from them, and no money word, tax date or Tamil reading', async () => {
+  const asked = [];
+  let user = '';
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    asked.push(u);
+    if (u.startsWith(SUGGEST)) return suggest('dosa batter', 'dosa batter recipe', 'dosa batter in mixie');
+    if (u === TOP_STORIES) return feed(item('RBI holds the repo rate - Mint', 'r1', '2026-12-24'));
+    if (u === TRENDING) return down;
+    if (u.startsWith(SEARCH)) return feed(item('Dosa batter prices rise in Chennai - The Hindu', 'd1', '2026-12-24', 'The Hindu'));
+    user = JSON.parse(init.body).messages[1].content;
+    return reply({ ideas: [{ title: 'Dosa batter recipe: the right rice and dal ratio', angle: 'For a beginner.', why_now: 'People keep asking.', format: 'long', urgency: 'evergreen', refs: ['S1'], keywords: ['dosa batter'] }] });
+  };
+  const out = await videoIdeas({ body: { today: TODAY, max: 6, covered: [], channel: { topic: 'Home cooking', languages: ['en'], searchWords: ['dosa batter', 'sambar recipe'] } }, fetchImpl, token: 't', env: {} });
+  const suggests = asked.filter((u) => u.startsWith(SUGGEST)).map((u) => decodeURIComponent(u.slice(SUGGEST.length)));
+  assert.deepEqual(suggests.sort(), ['dosa batter ', 'sambar recipe ']);
+  assert.ok(asked.filter((u) => u.startsWith(SEARCH)).every((u) => /dosa|sambar/.test(decodeURIComponent(u))));
+  assert.match(user, /S1 \| dosa batter \| dosa batter recipe/);
+  assert.match(user, /DATES AHEAD:\nnone/);
+  assert.doesNotMatch(user, /RBI holds/);
+  assert.equal(out.dates, 0);
+  assert.deepEqual(out.ideas.map((idea) => idea.title), ['Dosa batter recipe: the right rice and dal ratio']);
 });
