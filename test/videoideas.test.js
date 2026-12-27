@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createHandler } from '../lib/handler.js';
-import { openPhrases, SEARCHES, SEEDS, SUGGEST, TOP_STORIES, TRENDING, answers, cleanKeywords, datesAhead, ideasPrompt, matches, pickHeadlines, pickPhrases, pickTrending, pickVideos, readIdeas, sameTopic, validateIdeas, videoIdeas } from '../lib/videoideas.js';
+import { openPhrases, SEARCHES, SEEDS, SUGGEST, TOP_STORIES, TRENDING, answers, cleanKeywords, datesAhead, searchOf, ideasPrompt, matches, pickHeadlines, pickPhrases, pickTrending, pickVideos, readIdeas, sameTopic, validateIdeas, videoIdeas } from '../lib/videoideas.js';
 
 const TODAY = '2026-12-25';
 const reply = (content) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ choices: [{ message: { content: typeof content === 'string' ? content : JSON.stringify(content) }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 20 } }) });
@@ -131,7 +131,7 @@ test('one run: twelve fixed searches of the last week, one model call, checked i
   assert.equal(out.ideas[0].sources[0].url, 'https://news.google.com/rss/articles/1');
   assert.equal(out.ok, true);
   // The two feeds, the count and the search suggestions were down: the run goes on from the news, and the idea says the count is unknown.
-  assert.deepEqual(out.feeds, { topStories: 0, trending: 0, videos: 0, failed: 2, phrases: 0, open: 0, suggestFailed: SEEDS.length });
+  assert.deepEqual(out.feeds, { topStories: 0, trending: 0, videos: 0, failed: 2, phrases: 0, tamil: 0, open: 0, suggestFailed: SEEDS.length });
   assert.deepEqual(out.ideas[0].keywords, ['headline one']);
   assert.deepEqual(out.ideas[0].signals, { deadlineDays: null, stories: null, storyDays: 2, topStories: 0, trending: [] });
 });
@@ -261,7 +261,7 @@ test('one run with the feeds up: videos reach the model, and each idea leaves wi
     ] });
   };
   const out = await videoIdeas({ body: { today: TODAY, max: 3, covered: [], videos: VIDEOS }, fetchImpl, token: 't', env: {} });
-  assert.deepEqual(out.feeds, { topStories: 3, trending: 1, videos: 2, failed: 0, phrases: 0, open: 0, suggestFailed: SEEDS.length });
+  assert.deepEqual(out.feeds, { topStories: 3, trending: 1, videos: 2, failed: 0, phrases: 0, tamil: 0, open: 0, suggestFailed: SEEDS.length });
   // Twelve searches and the two money top stories; the company result is not about personal money.
   assert.equal(out.headlines, 14);
   assert.equal(models.length, 1);
@@ -391,7 +391,7 @@ test('one run with the suggestions up: every money word is asked once, the searc
   };
   const out = await videoIdeas({ body: { today: TODAY, max: 10, covered: [] }, fetchImpl, token: 't', env: {} });
   // each fixed word once, typed with a space after it, with nothing but a browser name sent
-  assert.deepEqual(asked.map(([q]) => q).sort(), SEEDS.map((seed) => seed + ' ').sort());
+  assert.deepEqual(asked.map(([q]) => q).sort(), SEEDS.flatMap((seed) => [seed + ' ', seed + ' in tamil']).sort());
   assert.ok(asked.every(([, init]) => !init.body && Object.keys(init.headers).join() === 'User-Agent'));
   assert.equal(out.feeds.phrases, 2);
   // one word was down and one answered something that is not a list
@@ -457,4 +457,47 @@ test('one good idea is enough for no second ask; two empty answers end the run w
 test('a second ask that fails leaves the first answer standing', async () => {
   const { out } = await runWith([[], 'down'], []);
   assert.deepEqual([out.ok, out.asks, out.sent, out.ideas.length], [true, 1, 0, 0]);
+});
+
+test('Tamil searches lead their money word, without the ones that name a channel or a bank, and close the same search in English', () => {
+  const out = pickPhrases([{ seed: 'nps', list: ['nps withdrawal', 'nps scheme'], tamil: ['nps in tamil', 'nps in tamil anand srinivasan', 'nps withdrawal in tamil', 'sbi nps in tamil', 'nps meaning in tamil', 'nps rules in tamil', 'nps withdrawal', 7] },
+    { seed: 'ppf', list: ['ppf account'], tamil: 'not a list' }]);
+  assert.deepEqual(out.map((p) => p.phrase), ['nps in tamil', 'nps withdrawal in tamil', 'nps rules in tamil', 'nps scheme', 'ppf account']);
+  assert.deepEqual(out.map((p) => p.id), ['S1', 'S2', 'S3', 'S4', 'S5']);
+  // the language is no topic: it answers nothing and makes no two titles alike
+  assert.ok(!answers('Gold ETF in Tamil', { phrase: 'nps withdrawal in tamil', seed: 'nps' }));
+  assert.ok(!sameTopic('PF transfer in Tamil: after a job change', 'PF pension in Tamil: who gets it'));
+});
+
+test('an idea that names the wrong search keeps its place when its title answers another one in full', () => {
+  const phrases = [{ id: 'S1', phrase: 'upi pin', seed: 'upi' }, { id: 'S2', phrase: 'nps withdrawal in tamil', seed: 'nps' }, { id: 'S3', phrase: 'savings account vs current account', seed: 'savings account' }, { id: 'S4', phrase: 'nps in tamil', seed: 'nps' }];
+  assert.equal(searchOf('NPS in Tamil: withdrawal rules at 60', phrases).id, 'S2');
+  assert.equal(searchOf('NPS in Tamil: is it for you', phrases), null);
+  const out = readIdeas(JSON.stringify({ ideas: [
+    { title: 'NPS withdrawal in Tamil: how to take the money', angle: 'Steps.', refs: ['S1', 'N1'] },
+    { title: 'Savings vs current account in Tamil', angle: 'Which one to open.', refs: ['N1'] },
+    { title: 'Why so many SIPs were stopped', angle: 'News only.', refs: ['S1'] },
+    { title: 'Banks cut deposit rates again', angle: 'News only.', refs: ['N2'] },
+  ] }), { ...CTX, phrases });
+  assert.deepEqual(out.ideas.map((i) => i.sources[0].title), ['nps withdrawal in tamil', 'savings account vs current account']);
+  // YouTube is searched without the language, so Tamil and English ideas are measured alike
+  assert.equal(out.ideas[0].keywords[0], 'nps withdrawal');
+  assert.deepEqual(out.rejected, [{ title: 'Why so many SIPs were stopped', search: 'upi pin' }, { title: 'Banks cut deposit rates again', search: '' }]);
+  assert.equal(out.dropped.ungrounded, 2);
+});
+
+test('two titles on the same tax form are one topic; another form is another topic', () => {
+  assert.ok(sameTopic('What is ITR 3 and who must file it for AY 2026-27', 'How to file ITR 3 online for 2026-27 before the deadline'));
+  assert.ok(sameTopic('itr 3', 'What is ITR-3 and who must file it'));
+  assert.ok(!sameTopic('What is ITR 3 and who must file it', 'ITR 2 in Tamil: a guide'));
+  assert.ok(!answers('What is ITR 3', { phrase: 'itr 2', seed: 'itr' }));
+  assert.ok(answers('Income tax return: ITR 2 in Tamil', { phrase: 'itr 2', seed: 'itr' }));
+  assert.ok(!sameTopic('ITR 2026: dates to know', 'ITR 2027: what changes'));
+});
+
+test('an empty run says which titles answered no search, three at most', async () => {
+  const bad = (n) => ({ title: 'A headline idea number ' + n, angle: 'News.', refs: ['N1'] });
+  const { out } = await runWith([[bad(1), bad(2)], [bad(3), bad(4)]], []);
+  assert.equal(out.dropped.ungrounded, 4);
+  assert.deepEqual(out.rejected.map((r) => r.title), ['A headline idea number 1', 'A headline idea number 2', 'A headline idea number 3']);
 });
