@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { createHandler } from '../lib/handler.js';
-import { SEARCHES, SEEDS, SUGGEST, TOP_STORIES, TRENDING, answers, cleanKeywords, datesAhead, ideasPrompt, matches, pickHeadlines, pickPhrases, pickTrending, pickVideos, readIdeas, sameTopic, validateIdeas, videoIdeas } from '../lib/videoideas.js';
+import { openPhrases, SEARCHES, SEEDS, SUGGEST, TOP_STORIES, TRENDING, answers, cleanKeywords, datesAhead, ideasPrompt, matches, pickHeadlines, pickPhrases, pickTrending, pickVideos, readIdeas, sameTopic, validateIdeas, videoIdeas } from '../lib/videoideas.js';
 
 const TODAY = '2026-12-25';
 const reply = (content) => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ choices: [{ message: { content: typeof content === 'string' ? content : JSON.stringify(content) }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 20 } }) });
@@ -131,7 +131,7 @@ test('one run: twelve fixed searches of the last week, one model call, checked i
   assert.equal(out.ideas[0].sources[0].url, 'https://news.google.com/rss/articles/1');
   assert.equal(out.ok, true);
   // The two feeds, the count and the search suggestions were down: the run goes on from the news, and the idea says the count is unknown.
-  assert.deepEqual(out.feeds, { topStories: 0, trending: 0, videos: 0, failed: 2, phrases: 0, suggestFailed: SEEDS.length });
+  assert.deepEqual(out.feeds, { topStories: 0, trending: 0, videos: 0, failed: 2, phrases: 0, open: 0, suggestFailed: SEEDS.length });
   assert.deepEqual(out.ideas[0].keywords, ['headline one']);
   assert.deepEqual(out.ideas[0].signals, { deadlineDays: null, stories: null, storyDays: 2, topStories: 0, trending: [] });
 });
@@ -261,7 +261,7 @@ test('one run with the feeds up: videos reach the model, and each idea leaves wi
     ] });
   };
   const out = await videoIdeas({ body: { today: TODAY, max: 3, covered: [], videos: VIDEOS }, fetchImpl, token: 't', env: {} });
-  assert.deepEqual(out.feeds, { topStories: 3, trending: 1, videos: 2, failed: 0, phrases: 0, suggestFailed: SEEDS.length });
+  assert.deepEqual(out.feeds, { topStories: 3, trending: 1, videos: 2, failed: 0, phrases: 0, open: 0, suggestFailed: SEEDS.length });
   // Twelve searches and the two money top stories; the company result is not about personal money.
   assert.equal(out.headlines, 14);
   assert.equal(models.length, 1);
@@ -406,4 +406,55 @@ test('one run with the suggestions up: every money word is asked once, the searc
   assert.equal(out.ideas[0].newsKeywords, undefined);
   assert.deepEqual(out.ideas[0].signals, { deadlineDays: null, stories: 1, storyDays: 2, topStories: 0, trending: [] });
   assert.equal(out.dropped.ungrounded, 1);
+});
+
+// One run whose model answers the given ideas in turn; the money words sip and ppf have searches.
+async function runWith(answers, covered) {
+  const models = [];
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    if (u.startsWith(SUGGEST)) {
+      const seed = decodeURIComponent(u.slice(SUGGEST.length)).trim();
+      return seed === 'sip' ? suggest('sip', 'sip calculator', 'sip withdrawal process') : seed === 'ppf' ? suggest('ppf', 'ppf account rules') : suggest(seed);
+    }
+    if (u === TOP_STORIES || u === TRENDING) return down;
+    if (u.startsWith(SEARCH)) return feed(item('More SIPs stopped than started - Mint', 'n1', '2026-12-24'));
+    models.push(JSON.parse(init.body).messages[1].content);
+    const next = answers[Math.min(models.length, answers.length) - 1];
+    if (next === 'down') throw new Error('down');
+    return reply({ ideas: next });
+  };
+  return { out: await videoIdeas({ body: { today: TODAY, max: 10, covered }, fetchImpl, token: 't', env: {} }), models };
+}
+const COVERED_SIP = ['How a SIP calculator works'];
+const REPEAT = { title: 'How a SIP calculator process works', angle: 'A repeat.', refs: ['S1'] };
+const PPF = { title: 'PPF account rules in plain English', angle: 'For a saver.', refs: ['s2 | ppf | ppf account rules'] };
+
+test('a search a covered title already answers is left out and the rest are numbered again', () => {
+  const list = [{ id: 'S1', phrase: 'sip calculator', seed: 'sip' }, { id: 'S2', phrase: 'ppf account rules', seed: 'ppf' }];
+  assert.deepEqual(openPhrases(list, COVERED_SIP), [{ id: 'S1', phrase: 'ppf account rules', seed: 'ppf' }]);
+  assert.deepEqual(openPhrases(list, []), list);
+});
+
+test('a run that keeps nothing asks once more, without the repeats, and counts both answers', async () => {
+  const { out, models } = await runWith([[REPEAT], [PPF]], COVERED_SIP);
+  assert.equal(models.length, 2);
+  assert.doesNotMatch(models[0], /\| sip calculator/);
+  assert.match(models[1], /ALREADY COVERED:\n- How a SIP calculator works\n- How a SIP calculator process works/);
+  // a ref written with its text still names its search
+  assert.deepEqual(out.ideas.map((i) => i.title), [PPF.title]);
+  assert.deepEqual([out.sent, out.asks, out.dropped.ungrounded + out.dropped.repeated], [2, 2, 1]);
+  assert.deepEqual([out.feeds.phrases, out.feeds.open], [3, 2]);
+});
+
+test('one good idea is enough for no second ask; two empty answers end the run with its counts', async () => {
+  const good = await runWith([[PPF]], COVERED_SIP);
+  assert.deepEqual([good.models.length, good.out.asks, good.out.ideas.length], [1, 1, 1]);
+  const none = await runWith([[]], []);
+  assert.deepEqual([none.models.length, none.out.asks, none.out.sent, none.out.ideas.length], [2, 2, 0, 0]);
+});
+
+test('a second ask that fails leaves the first answer standing', async () => {
+  const { out } = await runWith([[], 'down'], []);
+  assert.deepEqual([out.ok, out.asks, out.sent, out.ideas.length], [true, 1, 0, 0]);
 });
