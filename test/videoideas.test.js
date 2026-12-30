@@ -503,10 +503,10 @@ test('an empty run says which titles answered no search, three at most', async (
 });
 
 test('a channel is the money channel until it has search words of its own; a word that is not plain is left out', () => {
-  assert.deepEqual(pickChannel(undefined), { own: false, words: [], language: 'English', topic: '' });
+  assert.deepEqual(pickChannel(undefined), { own: false, words: [], language: 'English', topic: '', countries: ['IN'] });
   assert.equal(pickChannel({ topic: 'Home cooking', languages: ['ta'], searchWords: [] }).own, false);
   const kitchen = pickChannel({ topic: 'Home "cooking"\n<b>', languages: ['ta', 'en'], searchWords: ['sambar recipe', 'Dosa', 'dosa; rm', 'x', 7, 'sambar recipe', 'dosa batter'] });
-  assert.deepEqual(kitchen, { own: true, words: ['sambar recipe', 'dosa batter'], language: 'Tamil', topic: 'Home cooking b' });
+  assert.deepEqual(kitchen, { own: true, words: ['sambar recipe', 'dosa batter'], language: 'Tamil', topic: 'Home cooking b', countries: ['IN'] });
   assert.equal(pickChannel({ searchWords: Array.from({ length: 40 }, (_, i) => 'word ' + i) }).words.length, 24);
   assert.equal(validateIdeas({ today: TODAY, channel: { searchWords: ['dosa batter'], languages: ['xx'] } }).channel.language, 'English');
 });
@@ -551,4 +551,36 @@ test('a run for a channel with its own words reads its searches and news from th
   assert.doesNotMatch(user, /RBI holds/);
   assert.equal(out.dates, 0);
   assert.deepEqual(out.ideas.map((idea) => idea.title), ['Dosa batter recipe: the right rice and dal ratio']);
+});
+
+test('the focus countries say whose people the channel is for; an unknown one is left out and the money channel stays Indian', () => {
+  const scams = pickChannel({ languages: ['en'], searchWords: ['online scams'], countries: ['US', 'GB', 'US', 'XX', 'toString'] });
+  assert.deepEqual([scams.words, scams.countries, scams.own], [['online scams'], ['US', 'GB'], true]);
+  assert.deepEqual(pickChannel({ searchWords: [], countries: ['US'] }), { own: false, words: [], language: 'English', topic: '', countries: ['IN'] });
+  const prompt = ideasPrompt({ ...CTX, phrases: [{ id: 'S1', phrase: 'online scams to watch', seed: 'online scams' }], channel: scams }).system;
+  assert.match(prompt, /people in the United States and the United Kingdom type into/);
+  assert.match(prompt, /Never an idea about India/);
+  assert.doesNotMatch(prompt, /small Indian/);
+});
+
+test('a run for people in the US and the UK reads those countries only, and leaves out what is about India', async () => {
+  const asked = [];
+  let user = '';
+  const idea = (title, refs) => ({ title, angle: 'For a beginner.', why_now: 'People keep asking.', format: 'long', urgency: 'evergreen', refs, keywords: ['online scams'] });
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    asked.push(u);
+    if (u.includes('/complete/search')) return u.includes('gl=US') ? suggest('online scams', 'online scams in india', 'online scams on facebook marketplace') : suggest('online scams', 'online scams uk bank refund');
+    if (u.includes('trends.google') || u.includes('/topic/BUSINESS')) return down;
+    if (u.startsWith(SEARCH)) return feed(item('Hyderabad police warn of online scams - The Hindu', 'h1', '2026-12-24', 'The Hindu'), item('FTC warns of online scams - AP', 'f1', '2026-12-24', 'AP'));
+    user = JSON.parse(init.body).messages[1].content;
+    return reply({ ideas: [idea('Online scams on Facebook Marketplace in India', ['S1']), idea('Online scams on Facebook Marketplace: how to spot them', ['S1'])] });
+  };
+  const out = await videoIdeas({ body: { today: TODAY, max: 6, covered: [], channel: { topic: 'Scams', languages: ['en'], searchWords: ['online scams'], countries: ['US', 'GB'] } }, fetchImpl, token: 't', env: {} });
+  const google = asked.filter((u) => u.includes('google'));
+  assert.ok(google.length > 4 && google.every((u) => !/gl=IN|geo=IN|ceid=IN/.test(u)));
+  assert.match(user, /S1 \| online scams \| online scams on facebook marketplace\nS2 \| online scams \| online scams uk bank refund/);
+  assert.match(user, /FTC warns/);
+  assert.doesNotMatch(user, /india|Hyderabad/i);
+  assert.deepEqual(out.ideas.map((one) => one.title), ['Online scams on Facebook Marketplace: how to spot them']);
 });
